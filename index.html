@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="极速扫描" />
+  <title>极速扫描 · 照片一键生成高清扫描件</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- ==================== 视图 1：首页 / 极速导入 ==================== -->
+    <section id="view-home" class="view view-home active">
+      <header class="top-bar home-header">
+        <div class="brand">
+          <img src="./icons/icon.svg" alt="SnapScan" class="brand-icon" />
+          <div>
+            <h1 class="brand-title">极速扫描</h1>
+            <p class="brand-sub">离线隐私 · 照片秒变高清扫描件</p>
+          </div>
+        </div>
+        <button id="btn-show-qr" class="icon-pill-btn" type="button" title="手机扫码打开">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
+            <path d="M14 14h3v3h-3zM20 14v3h-1M14 20h6v-1"/>
+          </svg>
+          <span>手机用</span>
+        </button>
+      </header>
+
+      <main class="home-main">
+        <!-- 极速模式开关卡片 -->
+        <div class="mode-card">
+          <div class="mode-info">
+            <div class="mode-title">
+              <span class="bolt-badge">⚡</span>
+              <span>极速一键出图模式</span>
+            </div>
+            <p class="mode-desc" id="mode-desc-text">放入照片后自动切边拉直 + 去阴影增白，1秒直出扫描件</p>
+          </div>
+          <label class="switch" aria-label="极速一键出图开关">
+            <input type="checkbox" id="toggle-fast-mode" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- 主投放卡片（点击选图 / 电脑端支持直接拖入照片） -->
+        <div id="drop-zone" class="hero-card">
+          <div class="scan-illustration" aria-hidden="true">
+            <div class="doc-sheet">
+              <div class="doc-line title"></div>
+              <div class="doc-line"></div>
+              <div class="doc-line short"></div>
+              <div class="doc-line"></div>
+              <div class="doc-stamp"></div>
+            </div>
+            <div class="scan-beam"></div>
+            <span class="corner tl"></span>
+            <span class="corner tr"></span>
+            <span class="corner bl"></span>
+            <span class="corner br"></span>
+          </div>
+          <h2 class="hero-title">放入纸质文档照片</h2>
+          <p class="hero-sub">支持合同、发票、试卷、身份证、手写笔记，一次可选多张批量扫描</p>
+
+          <div class="hero-actions">
+            <button id="btn-camera" class="btn btn-primary btn-lg" type="button">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+                <circle cx="12" cy="13" r="3.5"/>
+              </svg>
+              <span>拍照扫描</span>
+            </button>
+            <button id="btn-album" class="btn btn-secondary btn-lg" type="button">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="3"/>
+                <circle cx="8.5" cy="8.5" r="1.5"/>
+                <path d="m21 15-5-5L5 21"/>
+              </svg>
+              <span>相册选图</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 示例体验卡片 -->
+        <button id="btn-try-demo" class="demo-banner" type="button">
+          <div class="demo-icon">✨</div>
+          <div class="demo-text">
+            <strong>没有照片？点此体验示例文档</strong>
+            <span>测试倾斜拍摄 + 手机阴影 + 红章合同自动转扫描件</span>
+          </div>
+          <svg class="demo-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m9 18 6-6-6-6"/>
+          </svg>
+        </button>
+
+        <!-- 功能亮点网格 -->
+        <div class="feature-grid">
+          <div class="feature-item">
+            <span class="f-dot">📐</span>
+            <div>
+              <strong>自动找边拉直</strong>
+              <p>透视矫正 + 放大镜精调</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="f-dot">☀️</span>
+            <div>
+              <strong>强力去阴影</strong>
+              <p>漂白纸底保留红章彩字</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="f-dot">📄</span>
+            <div>
+              <strong>多页转 PDF</strong>
+              <p>一键合并 A4 PDF / 长图</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="f-dot">🔒</span>
+            <div>
+              <strong>纯本地隐私</strong>
+              <p>不上传服务器离线可用</p>
+            </div>
+          </div>
+        </div>
+      </main>
+    </section>
+
+    <!-- ==================== 视图 2：扫描件工作台 ==================== -->
+    <section id="view-workspace" class="view view-workspace">
+      <header class="top-bar dark-bar">
+        <button id="btn-back-home" class="nav-btn" type="button" aria-label="返回首页">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m15 18-6-6 6-6"/>
+          </svg>
+          <span>首页</span>
+        </button>
+
+        <div class="page-indicator">
+          <span id="ws-page-counter">第 1 / 1 页</span>
+        </div>
+
+        <button id="btn-open-export" class="btn btn-accent btn-sm" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>导出保存</span>
+        </button>
+      </header>
+
+      <!-- 扫描成品展示区（支持按住对比原图） -->
+      <div id="preview-stage" class="preview-stage">
+        <div class="preview-frame" id="preview-frame">
+          <canvas id="preview-canvas"></canvas>
+          <div id="compare-badge" class="compare-badge">原图对比中</div>
+        </div>
+        <div class="stage-hint" id="stage-hint">长按图片对比原图 · 可左右切换滤镜</div>
+      </div>
+
+      <!-- 多页胶卷缩略图条 -->
+      <div class="pages-strip-wrap">
+        <div id="pages-strip" class="pages-strip"></div>
+        <button id="btn-add-page" class="add-page-chip" type="button" title="继续添加页面">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+          <span>加页</span>
+        </button>
+      </div>
+
+      <!-- 底部编辑面板 -->
+      <div class="editor-dock">
+        <!-- 可展开的亮度/对比度微调面板 -->
+        <div id="adjust-panel" class="adjust-panel hidden">
+          <div class="adjust-row">
+            <span class="adjust-label">底色净白</span>
+            <input type="range" id="slider-brightness" min="-30" max="30" value="0" />
+            <span id="val-brightness" class="adjust-val">0</span>
+          </div>
+          <div class="adjust-row">
+            <span class="adjust-label">文字加深</span>
+            <input type="range" id="slider-contrast" min="-30" max="30" value="0" />
+            <span id="val-contrast" class="adjust-val">0</span>
+          </div>
+          <div class="adjust-footer">
+            <button id="btn-reset-adjust" class="text-link-btn" type="button">恢复默认参数</button>
+            <button id="btn-apply-all-filter" class="text-link-btn primary" type="button">应用当前滤镜到全部页</button>
+          </div>
+        </div>
+
+        <!-- 专业滤镜切换栏 -->
+        <div id="filter-bar" class="filter-bar" role="tablist" aria-label="扫描滤镜"></div>
+
+        <!-- 主工具操作按钮 -->
+        <div class="tool-actions">
+          <button id="btn-edit-crop" class="tool-btn" type="button">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 2v14a2 2 0 0 0 2 2h14"/>
+              <path d="M18 22V8a2 2 0 0 0-2-2H2"/>
+            </svg>
+            <span>裁切拉直</span>
+          </button>
+
+          <button id="btn-rotate-page" class="tool-btn" type="button">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+              <path d="M21 3v5h-5"/>
+            </svg>
+            <span>旋转90°</span>
+          </button>
+
+          <button id="btn-toggle-adjust" class="tool-btn" type="button">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="21" x2="4" y2="14"/>
+              <line x1="4" y1="10" x2="4" y2="3"/>
+              <line x1="12" y1="21" x2="12" y2="12"/>
+              <line x1="12" y1="8" x2="12" y2="3"/>
+              <line x1="20" y1="21" x2="20" y2="16"/>
+              <line x1="20" y1="12" x2="20" y2="3"/>
+              <line x1="1" y1="14" x2="7" y2="14"/>
+              <line x1="9" y1="8" x2="15" y2="8"/>
+              <line x1="17" y1="16" x2="23" y2="16"/>
+            </svg>
+            <span>精调</span>
+          </button>
+
+          <button id="btn-move-page" class="tool-btn" type="button">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m7 15 5 5 5-5"/>
+              <path d="m7 9 5-5 5 5"/>
+            </svg>
+            <span>排序</span>
+          </button>
+
+          <button id="btn-delete-page" class="tool-btn danger" type="button">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 6h18"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+              <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+            </svg>
+            <span>删除</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 视图 3：四角透视微调视图 ==================== -->
+    <section id="view-crop" class="view view-crop">
+      <header class="top-bar dark-bar">
+        <button id="btn-crop-cancel" class="nav-btn" type="button">取消</button>
+        <div class="crop-title">拖动四角对齐文档边缘</div>
+        <button id="btn-crop-confirm" class="btn btn-accent btn-sm" type="button">完成拉直</button>
+      </header>
+
+      <div class="crop-stage">
+        <canvas id="crop-canvas"></canvas>
+        <div id="crop-loupe" class="crop-loupe right">
+          <canvas id="loupe-canvas" width="112" height="112"></canvas>
+        </div>
+      </div>
+
+      <footer class="crop-dock">
+        <button id="btn-crop-auto" class="tool-btn" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+          </svg>
+          <span>自动找边</span>
+        </button>
+        <button id="btn-crop-full" class="tool-btn" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+          </svg>
+          <span>全选整图</span>
+        </button>
+        <button id="btn-crop-rot-left" class="tool-btn" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+          </svg>
+          <span>左旋90°</span>
+        </button>
+        <button id="btn-crop-rot-right" class="tool-btn" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+            <path d="M21 3v5h-5"/>
+          </svg>
+          <span>右旋90°</span>
+        </button>
+      </footer>
+    </section>
+
+    <!-- ==================== 弹窗：添加页面选择器 ==================== -->
+    <div id="modal-add-page" class="sheet-backdrop hidden">
+      <div class="bottom-sheet">
+        <div class="sheet-handle"></div>
+        <h3 class="sheet-title">添加新的一页</h3>
+        <div class="sheet-btn-group">
+          <button id="btn-add-camera" class="sheet-action-btn" type="button">
+            <span class="sa-icon blue">📷</span>
+            <div class="sa-text">
+              <strong>拍照添加</strong>
+              <span>调用手机后置摄像头拍摄文档</span>
+            </div>
+          </button>
+          <button id="btn-add-album" class="sheet-action-btn" type="button">
+            <span class="sa-icon indigo">🖼️</span>
+            <div class="sa-text">
+              <strong>从相册批量选择</strong>
+              <span>支持一次选择多张照片自动扫描</span>
+            </div>
+          </button>
+        </div>
+        <button class="sheet-cancel-btn" data-close-modal="modal-add-page" type="button">取消</button>
+      </div>
+    </div>
+
+    <!-- ==================== 弹窗：导出保存抽屉 ==================== -->
+    <div id="modal-export" class="sheet-backdrop hidden">
+      <div class="bottom-sheet">
+        <div class="sheet-handle"></div>
+        <h3 class="sheet-title">导出高清扫描件</h3>
+
+        <div class="export-name-row">
+          <label for="input-doc-name">文件名</label>
+          <input type="text" id="input-doc-name" placeholder="扫描件_20261223" />
+        </div>
+
+        <div class="export-option-row">
+          <span>PDF 纸张规格</span>
+          <div class="segmented" id="pdf-mode-seg">
+            <button type="button" class="seg-btn active" data-mode="a4">A4 标准纸</button>
+            <button type="button" class="seg-btn" data-mode="fit">原始比例</button>
+          </div>
+        </div>
+
+        <div class="sheet-btn-group">
+          <button id="btn-export-pdf" class="sheet-action-btn highlight" type="button">
+            <span class="sa-icon red">PDF</span>
+            <div class="sa-text">
+              <strong id="export-pdf-title">导出全部页为高清 PDF</strong>
+              <span>适合发微信、邮件、打印存档</span>
+            </div>
+          </button>
+
+          <button id="btn-export-image" class="sheet-action-btn" type="button">
+            <span class="sa-icon blue">JPG</span>
+            <div class="sa-text">
+              <strong>保存当前页高清图片</strong>
+              <span>支持系统分享直接存手机相册</span>
+            </div>
+          </button>
+
+          <button id="btn-export-long" class="sheet-action-btn hidden" type="button">
+            <span class="sa-icon emerald">长图</span>
+            <div class="sa-text">
+              <strong id="export-long-title">多页拼接为一张高清长图</strong>
+              <span>上下无缝拼接，微信发送更直观</span>
+            </div>
+          </button>
+        </div>
+
+        <button class="sheet-cancel-btn" data-close-modal="modal-export" type="button">关闭</button>
+      </div>
+    </div>
+
+    <!-- ==================== 弹窗：页面排序抽屉 ==================== -->
+    <div id="modal-reorder" class="sheet-backdrop hidden">
+      <div class="bottom-sheet">
+        <div class="sheet-handle"></div>
+        <h3 class="sheet-title">调整当前页顺序</h3>
+        <p class="sheet-sub" id="reorder-status">当前为第 1 页（共 1 页）</p>
+        <div class="reorder-actions">
+          <button id="btn-move-left" class="btn btn-secondary" type="button">← 前移一页</button>
+          <button id="btn-move-right" class="btn btn-secondary" type="button">后移一页 →</button>
+        </div>
+        <button class="sheet-cancel-btn" data-close-modal="modal-reorder" type="button">完成</button>
+      </div>
+    </div>
+
+    <!-- ==================== 弹窗：手机长按保存相册大图 ==================== -->
+    <div id="modal-save-preview" class="sheet-backdrop hidden">
+      <div class="save-preview-dialog">
+        <div class="save-preview-head">
+          <strong>长按下方图片即可保存到相册</strong>
+          <button class="close-x" data-close-modal="modal-save-preview" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div class="save-preview-body">
+          <img id="save-preview-img" alt="高清扫描件预览" />
+        </div>
+        <div class="save-preview-foot">
+          <button id="btn-direct-download-img" class="btn btn-primary" type="button">直接下载文件</button>
+          <button id="btn-native-share-img" class="btn btn-secondary hidden" type="button">调用系统分享</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 弹窗：手机扫码打开 ==================== -->
+    <div id="modal-qr" class="sheet-backdrop hidden">
+      <div class="qr-dialog">
+        <div class="qr-head">
+          <h3>手机扫码立即打开</h3>
+          <button class="close-x" data-close-modal="modal-qr" type="button" aria-label="关闭">✕</button>
+        </div>
+        <p class="qr-tip">确保手机与当前电脑连接同一个 Wi-Fi，用手机相机或微信扫一扫即可直接打开使用：</p>
+        <div class="qr-canvas-box">
+          <canvas id="qr-canvas" width="200" height="200"></canvas>
+        </div>
+        <div class="qr-url-row">
+          <code id="qr-url-text">正在获取局域网地址...</code>
+          <button id="btn-copy-url" class="btn btn-secondary btn-sm" type="button">复制</button>
+        </div>
+        <p class="qr-pwa-hint">💡 手机浏览器打开后，点击「分享 → 添加到主屏幕」即可像原生小程序一样桌面一键启动！</p>
+      </div>
+    </div>
+
+    <!-- ==================== 全局加载遮罩 & Toast ==================== -->
+    <div id="loading-overlay" class="loading-overlay hidden">
+      <div class="loading-card">
+        <div class="spinner"></div>
+        <p id="loading-text">正在自动识别边缘并生成扫描件...</p>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- 隐藏的原生相机/相册文件输入 -->
+    <input type="file" id="input-camera" accept="image/*" capture="environment" class="sr-only" />
+    <input type="file" id="input-album" accept="image/*" multiple class="sr-only" />
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

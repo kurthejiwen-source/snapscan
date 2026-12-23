@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <!-- 文档纸张 -->
+  <rect x="136" y="104" width="240" height="304" rx="22" fill="#ffffff" opacity="0.96"/>
+  <!-- 文档内容线条 -->
+  <rect x="176" y="156" width="128" height="16" rx="8" fill="#cbd5e1"/>
+  <rect x="176" y="196" width="160" height="14" rx="7" fill="#e2e8f0"/>
+  <rect x="176" y="226" width="144" height="14" rx="7" fill="#e2e8f0"/>
+  <rect x="176" y="284" width="160" height="14" rx="7" fill="#94a3b8"/>
+  <rect x="176" y="314" width="116" height="14" rx="7" fill="#94a3b8"/>
+  <!-- 印章小红点 -->
+  <circle cx="318" cy="346" r="22" fill="none" stroke="#ef4444" stroke-width="5" opacity="0.85"/>
+  <!-- 扫描光带 -->
+  <rect x="108" y="232" width="296" height="56" fill="url(#beam)"/>
+  <rect x="104" y="257" width="304" height="6" rx="3" fill="#ffffff"/>
+  <!-- 四角扫描框 -->
+  <path d="M96 154 V112 Q96 96 112 96 H154" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+  <path d="M416 154 V112 Q416 96 400 96 H358" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+  <path d="M96 358 V400 Q96 416 112 416 H154" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+  <path d="M416 358 V400 Q416 416 400 416 H358" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+</svg>
