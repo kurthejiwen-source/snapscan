@@ -10,6 +10,8 @@ import {
   detectDocumentQuad,
   warpPerspective,
   applyScanFilter,
+  detectTextSkewAngle,
+  rotateCanvasDeskew,
 } from './scanner-engine.js';
 import { generatePdfFromCanvases, stitchCanvasesVertically } from './pdf-generator.js';
 import { CropOverlayController } from './crop-overlay.js';
@@ -46,8 +48,10 @@ const els = {
   filterBar: $('filter-bar'),
   adjustPanel: $('adjust-panel'),
   btnToggleAdjust: $('btn-toggle-adjust'),
+  sliderSkew: $('slider-skew'),
   sliderBrightness: $('slider-brightness'),
   sliderContrast: $('slider-contrast'),
+  valSkew: $('val-skew'),
   valBrightness: $('val-brightness'),
   valContrast: $('val-contrast'),
   cropCanvas: $('crop-canvas'),
@@ -218,15 +222,44 @@ function bindEvents() {
   els.sliderBrightness.addEventListener('input', onSliderInput);
   els.sliderContrast.addEventListener('input', onSliderInput);
 
+  // 角度微调滑块：直接复用 filteredCanvas 实时丝滑旋转扶正
+  els.sliderSkew.addEventListener('input', () => {
+    const page = getActivePage();
+    if (!page) return;
+    page.skewAngle = Number(els.sliderSkew.value);
+    els.valSkew.textContent = formatAngle(page.skewAngle);
+    clearTimeout(adjustRenderTimer);
+    adjustRenderTimer = setTimeout(() => {
+      reapplyDeskewOnPage(page);
+      renderWorkspace();
+    }, 20);
+  });
+
+  $('btn-auto-deskew').addEventListener('click', () => {
+    const page = getActivePage();
+    if (!page) return;
+    const det = detectTextSkewAngle(page.filteredCanvas || page.warpedCanvas);
+    page.skewAngle = det.angle;
+    syncAdjustSliders(page);
+    reapplyDeskewOnPage(page);
+    renderWorkspace();
+    showToast(
+      Math.abs(det.angle) >= 0.5
+        ? `已自动扶正文字（校正 ${formatAngle(det.angle)}）✨`
+        : '当前页面文字已基本水平，无需旋转'
+    );
+  });
+
   $('btn-reset-adjust').addEventListener('click', () => {
     const page = getActivePage();
     if (!page) return;
     page.brightness = 0;
     page.contrast = 0;
+    page.skewAngle = 0;
     syncAdjustSliders(page);
     reapplyFilterOnPage(page);
     renderWorkspace();
-    showToast('已恢复默认调色参数');
+    showToast('已恢复默认调色与角度');
   });
 
   $('btn-apply-all-filter').addEventListener('click', async () => {
@@ -358,13 +391,15 @@ async function processIncomingSources(sources, { forceAppend = false } = {}) {
         filter: 'magic',
         brightness: 0,
         contrast: 0,
+        skewAngle: 0,
         warpedCanvas: null,
+        filteredCanvas: null,
         resultCanvas: null,
         thumbUrl: '',
       };
 
-      // 执行透视拉直与去阴影扫描滤镜
-      rebuildPageFull(page);
+      // 执行透视拉直 + 去阴影滤镜 + 自动文字行扶正
+      rebuildPageFull(page, { autoDeskew: true });
 
       if (!forceAppend && i === 0 && state.pages.length === 0) {
         state.pages = [page];
@@ -385,12 +420,14 @@ async function processIncomingSources(sources, { forceAppend = false } = {}) {
       renderWorkspace();
       const cur = getActivePage();
       if (total > 1) {
-        showToast(`已自动生成 ${total} 页高清扫描件`);
+        showToast(`已自动拉直扶正并生成 ${total} 页高清扫描件 ✨`);
+      } else if (cur && Math.abs(cur.skewAngle) >= 0.6) {
+        showToast(`已自动扶正文字（${formatAngle(cur.skewAngle)}）并去阴影 ✨`);
       } else {
         showToast(
           cur?.detected
             ? '已自动切边拉直并去阴影 ✨'
-            : '已自动生成扫描件（可点「裁切拉直」手动微调）'
+            : '已自动生成高清扫描件 ✨'
         );
       }
     }
@@ -401,17 +438,36 @@ async function processIncomingSources(sources, { forceAppend = false } = {}) {
   }
 }
 
-function rebuildPageFull(page) {
+function rebuildPageFull(page, { autoDeskew = true } = {}) {
   page.warpedCanvas = warpPerspective(page.srcCanvas, page.quad, 1800);
-  reapplyFilterOnPage(page);
-}
-
-function reapplyFilterOnPage(page) {
-  page.resultCanvas = applyScanFilter(page.warpedCanvas, {
+  page.filteredCanvas = applyScanFilter(page.warpedCanvas, {
     filter: page.filter,
     brightness: page.brightness,
     contrast: page.contrast,
   });
+  if (autoDeskew) {
+    const skew = detectTextSkewAngle(page.filteredCanvas);
+    page.skewAngle = skew.angle;
+  }
+  reapplyDeskewOnPage(page);
+}
+
+function reapplyFilterOnPage(page) {
+  page.filteredCanvas = applyScanFilter(page.warpedCanvas, {
+    filter: page.filter,
+    brightness: page.brightness,
+    contrast: page.contrast,
+  });
+  reapplyDeskewOnPage(page);
+}
+
+function reapplyDeskewOnPage(page) {
+  const base = page.filteredCanvas || page.warpedCanvas;
+  const fillColor = page.filter === 'original' ? '#f8fafc' : '#ffffff';
+  page.resultCanvas =
+    page.skewAngle && Math.abs(page.skewAngle) >= 0.1
+      ? rotateCanvasDeskew(base, page.skewAngle, fillColor)
+      : base;
   page.thumbUrl = makeThumbnail(page.resultCanvas);
 }
 
@@ -460,10 +516,18 @@ function drawCanvasToPreview(canvas) {
 }
 
 function syncAdjustSliders(page) {
+  els.sliderSkew.value = page.skewAngle || 0;
   els.sliderBrightness.value = page.brightness;
   els.sliderContrast.value = page.contrast;
+  els.valSkew.textContent = formatAngle(page.skewAngle || 0);
   els.valBrightness.textContent = page.brightness;
   els.valContrast.textContent = page.contrast;
+}
+
+function formatAngle(deg) {
+  const v = Math.round(deg * 10) / 10;
+  if (v === 0) return '0°';
+  return (v > 0 ? '+' : '') + v + '°';
 }
 
 function renderPagesStrip() {

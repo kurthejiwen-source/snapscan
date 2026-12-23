@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=20261223b" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -182,8 +182,13 @@
 
       <!-- 底部编辑面板 -->
       <div class="editor-dock">
-        <!-- 可展开的亮度/对比度微调面板 -->
+        <!-- 可展开的角度扶正/亮度/对比度微调面板 -->
         <div id="adjust-panel" class="adjust-panel hidden">
+          <div class="adjust-row">
+            <span class="adjust-label">角度扶正</span>
+            <input type="range" id="slider-skew" min="-20" max="20" step="0.5" value="0" />
+            <span id="val-skew" class="adjust-val">0°</span>
+          </div>
           <div class="adjust-row">
             <span class="adjust-label">底色净白</span>
             <input type="range" id="slider-brightness" min="-30" max="30" value="0" />
@@ -195,8 +200,9 @@
             <span id="val-contrast" class="adjust-val">0</span>
           </div>
           <div class="adjust-footer">
-            <button id="btn-reset-adjust" class="text-link-btn" type="button">恢复默认参数</button>
-            <button id="btn-apply-all-filter" class="text-link-btn primary" type="button">应用当前滤镜到全部页</button>
+            <button id="btn-auto-deskew" class="text-link-btn primary" type="button">✨ 自动扶正文字</button>
+            <button id="btn-reset-adjust" class="text-link-btn" type="button">恢复默认</button>
+            <button id="btn-apply-all-filter" class="text-link-btn primary" type="button">同步滤镜到全部页</button>
           </div>
         </div>
 
@@ -440,6 +446,6 @@
     <input type="file" id="input-album" accept="image/*" multiple class="sr-only" />
   </div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=20261223b"></script>
 </body>
 </html>
