@@ -110,48 +110,181 @@ export function detectDocumentQuad(srcCanvas) {
   const blurred = gaussianBlur3x3(gray, w, h);
   const grad = computeSobelMagnitude(blurred, w, h);
 
-  // 2. 前置判断：检查四周边缘是否有明显的非纸张桌面背景
+  // 2. 分层检测策略：
+  // 策略 1（优先，完整桌面场景）：若至少 3 条边露出明显桌面，用抗阴影边界泛洪 + 四边直线精修
   const borderStats = analyzeBorderVsCenter(data, blurred, w, h);
-  if (!borderStats.hasDistinctBorder) {
-    return fullFrameFallback();
-  }
-
   const candidates = [];
 
-  // 策略 A（核心抗阴影算法）：基于四周边框桌面分布的连通泛洪背景分离 + 四边梯度直线拟合求交
-  // 阈值锚定在桌面自身颜色与色度离散度上，绝不被纸张内部强阴影误切纸角！
-  const quadA = detectByBorderFloodFill(data, blurred, borderStats, w, h);
-  if (quadA) {
-    const refinedA = refineQuadEdges(quadA, grad, w, h);
-    const scoreA = scoreQuadStrict(refinedA, data, blurred, grad, w, h);
-    candidates.push({ quad: refinedA, score: scoreA, source: 'floodfill' });
+  if (borderStats.hasDistinctBorder) {
+    const quadA = detectByBorderFloodFill(data, blurred, borderStats, w, h);
+    if (quadA) {
+      const refinedA = refineQuadEdges(quadA, grad, w, h);
+      const scoreA = scoreQuadStrict(refinedA, data, blurred, grad, w, h);
+      candidates.push({ quad: refinedA, score: scoreA, source: 'floodfill' });
+    }
+
+    const quadB = detectByChromaBackgroundDistance(data, blurred, borderStats, w, h);
+    if (quadB) {
+      const refinedB = refineQuadEdges(quadB, grad, w, h);
+      const scoreB = scoreQuadStrict(refinedB, data, blurred, grad, w, h);
+      candidates.push({ quad: refinedB, score: scoreB, source: 'chroma' });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0];
+    if (best && best.score >= 0.55) {
+      const ordered = orderQuadPoints(best.quad);
+      return {
+        points: ordered.map((pt) => ({
+          x: clamp(pt.x / w, 0.004, 0.996),
+          y: clamp(pt.y / h, 0.004, 0.996),
+        })),
+        confidence: best.score,
+        detected: true,
+      };
+    }
   }
 
-  // 策略 B（兜底辅助）：按桌面中位色 + 色度不变特征计算的保守前景分割（以桌面离散度而非 Otsu 为门槛）
-  const quadB = detectByChromaBackgroundDistance(data, blurred, borderStats, w, h);
-  if (quadB) {
-    const refinedB = refineQuadEdges(quadB, grad, w, h);
-    const scoreB = scoreQuadStrict(refinedB, data, blurred, grad, w, h);
-    candidates.push({ quad: refinedB, score: scoreB, source: 'chroma' });
-  }
-
-  candidates.sort((a, b) => b.score - a.score);
-  const best = candidates[0];
-
-  // 严格置信门槛（0.55）：必须四条边都有明确纸边内外对比且几何规整，绝不误切
-  if (best && best.score >= 0.55) {
-    const ordered = orderQuadPoints(best.quad);
+  // 策略 2（单边/双边/三边近拍场景）：独立检测每一侧是否存在桌面暗边，RANSAC 拟合直线求交切净黑边并拉直梯形
+  const sideQuad = detectByIndependentSides(data, blurred, borderStats.centerLum, w, h);
+  if (sideQuad) {
     return {
-      points: ordered.map((pt) => ({
-        x: clamp(pt.x / w, 0.004, 0.996),
-        y: clamp(pt.y / h, 0.004, 0.996),
+      points: sideQuad.points.map((pt) => ({
+        x: clamp(pt.x / w, 0.002, 0.998),
+        y: clamp(pt.y / h, 0.002, 0.998),
       })),
-      confidence: best.score,
+      confidence: sideQuad.confidence,
       detected: true,
     };
   }
 
   return fullFrameFallback();
+}
+
+/**
+ * 独立四边桌面暗边检测 + RANSAC 直线拟合：
+ * 完美解决“近拍 A4 纸只有左侧或上下 1~2 条边露出黑桌面”时留黑边、梯形歪斜的问题！
+ */
+function detectByIndependentSides(rgba, blurred, centerLum, w, h) {
+  const paperLumRef = Math.max(150, centerLum);
+  // 判定像素属于外部暗桌面：显著暗于纸面中心亮度
+  const darkThresh = Math.min(paperLumRef - 42, paperLumRef * 0.72);
+  const brightThresh = Math.max(darkThresh + 22, paperLumRef * 0.80);
+
+  const maxDepthX = Math.round(w * 0.28);
+  const maxDepthY = Math.round(h * 0.25);
+
+  const scanSide = (side) => {
+    const pts = [];
+    const totalScans = side === 'left' || side === 'right' ? Math.floor((h * 0.84) / 3) : Math.floor((w * 0.84) / 3);
+
+    if (side === 'left' || side === 'right') {
+      const y0 = Math.round(h * 0.08);
+      const y1 = Math.round(h * 0.92);
+      const dir = side === 'left' ? 1 : -1;
+      const startX = side === 'left' ? 1 : w - 2;
+      for (let y = y0; y < y1; y += 3) {
+        const startLum = blurred[y * w + startX];
+        if (startLum > darkThresh) continue; // 该行外缘本身就是白纸
+        for (let d = 2; d < maxDepthX; d++) {
+          const x = startX + dir * d;
+          const lum = blurred[y * w + x];
+          if (lum >= brightThresh) {
+            // 确认往纸张内部再走 6px 依然保持明亮（避免误踩到黑桌反光点）
+            const checkX = clamp(x + dir * 6, 0, w - 1);
+            if (blurred[y * w + checkX] >= brightThresh - 10) {
+              pts.push({ x: x + dir * 2, y }); // 向纸内微收 2px 吃净黑边毛刺
+              break;
+            }
+          }
+        }
+      }
+    } else {
+      const x0 = Math.round(w * 0.08);
+      const x1 = Math.round(w * 0.92);
+      const dir = side === 'top' ? 1 : -1;
+      const startY = side === 'top' ? 1 : h - 2;
+      for (let x = x0; x < x1; x += 3) {
+        const startLum = blurred[startY * w + x];
+        if (startLum > darkThresh) continue;
+        for (let d = 2; d < maxDepthY; d++) {
+          const y = startY + dir * d;
+          const lum = blurred[y * w + x];
+          if (lum >= brightThresh) {
+            const checkY = clamp(y + dir * 6, 0, h - 1);
+            if (blurred[checkY * w + x] >= brightThresh - 10) {
+              pts.push({ x, y: y + dir * 2 });
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (pts.length < Math.max(14, totalScans * 0.35)) return null;
+    const fitted = fitLineRansac(pts, 3.0);
+    if (!fitted || fitted.inliers < Math.max(12, pts.length * 0.52)) return null;
+    return fitted.line;
+  };
+
+  const topLine = scanSide('top');
+  const rightLine = scanSide('right');
+  const bottomLine = scanSide('bottom');
+  const leftLine = scanSide('left');
+
+  const detectedCount = [topLine, rightLine, bottomLine, leftLine].filter(Boolean).length;
+  if (detectedCount === 0) return null;
+
+  // 未检出暗边的侧直接采用画布外框直线
+  const lTop = topLine || lineFromTwoPoints({ x: 0, y: 0 }, { x: w - 1, y: 0 });
+  const lRight = rightLine || lineFromTwoPoints({ x: w - 1, y: 0 }, { x: w - 1, y: h - 1 });
+  const lBottom = bottomLine || lineFromTwoPoints({ x: w - 1, y: h - 1 }, { x: 0, y: h - 1 });
+  const lLeft = leftLine || lineFromTwoPoints({ x: 0, y: h - 1 }, { x: 0, y: 0 });
+
+  const tl = intersectLines(lLeft, lTop);
+  const tr = intersectLines(lTop, lRight);
+  const br = intersectLines(lRight, lBottom);
+  const bl = intersectLines(lBottom, lLeft);
+
+  if (!tl || !tr || !br || !bl) return null;
+  const quad = [tl, tr, br, bl].map((p) => ({
+    x: clamp(p.x, 0, w - 1),
+    y: clamp(p.y, 0, h - 1),
+  }));
+
+  if (!isValidQuad(quad, w, h, 0.992)) return null;
+  return { points: orderQuadPoints(quad), confidence: 0.72 + detectedCount * 0.06 };
+}
+
+/**
+ * 轻量确定性 RANSAC 直线拟合（抗孤立噪点与局部阴影缺口）
+ */
+function fitLineRansac(pts, distThresh = 3.0) {
+  const n = pts.length;
+  if (n < 6) return null;
+  let bestInliers = [];
+  const step = Math.max(1, Math.floor(n / 18));
+
+  for (let i = 0; i < n; i += step) {
+    for (let j = i + Math.max(2, Math.floor(n / 6)); j < n; j += step) {
+      const p1 = pts[i];
+      const p2 = pts[j];
+      if (Math.hypot(p2.x - p1.x, p2.y - p1.y) < 12) continue;
+      const line = lineFromTwoPoints(p1, p2);
+      const inliers = [];
+      for (let k = 0; k < n; k++) {
+        const d = Math.abs(line.a * pts[k].x + line.b * pts[k].y + line.c);
+        if (d <= distThresh) inliers.push(pts[k]);
+      }
+      if (inliers.length > bestInliers.length) {
+        bestInliers = inliers;
+      }
+    }
+  }
+
+  if (bestInliers.length < 6) return null;
+  const refined = fitWeightedLine(bestInliers.map((p) => ({ x: p.x, y: p.y, w: 1 })));
+  return refined ? { line: refined, inliers: bestInliers.length } : null;
 }
 
 function fullFrameFallback() {
@@ -498,7 +631,7 @@ function reduceConvexPolygonToQuad(hull) {
   return pts;
 }
 
-function isValidQuad(quad, w, h) {
+function isValidQuad(quad, w, h, maxAreaRatio = 0.95) {
   if (!quad || quad.length !== 4) return false;
   const pts = orderQuadPoints(quad);
 
@@ -529,7 +662,7 @@ function isValidQuad(quad, w, h) {
   }
 
   const ratio = polygonArea(pts) / (w * h);
-  if (ratio < 0.16 || ratio > 0.94) return false;
+  if (ratio < 0.16 || ratio > maxAreaRatio) return false;
 
   return true;
 }
@@ -1174,28 +1307,51 @@ export function applyScanFilter(
       let nb = Math.min(255, (b0 / bb) * 255);
 
       if (filter === 'magic') {
-        const whiteCut = clamp(232 - brightShift * 0.65, 190, 250);
-        const blackCut = clamp(26 + contrast * 0.4, 5, 70);
+        // 专业文档扫描增强 (对标扫描全能王/WPS纯净白底 + 饱满黑字 + 红章保留)：
+        const whiteCut = clamp(222 - brightShift * 0.75, 182, 246);
+        const blackCut = clamp(42 + contrast * 0.45, 10, 90);
         const span = Math.max(40, whiteCut - blackCut);
 
         nr = clamp(((nr - blackCut) / span) * 255, 0, 255);
         ng = clamp(((ng - blackCut) / span) * 255, 0, 255);
         nb = clamp(((nb - blackCut) / span) * 255, 0, 255);
 
-        nr = softToneCurve(nr, contrastFactor);
-        ng = softToneCurve(ng, contrastFactor);
-        nb = softToneCurve(nb, contrastFactor);
-
+        const maxC = Math.max(nr, ng, nb);
+        const minC = Math.min(nr, ng, nb);
+        const chroma = maxC - minC;
         const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
-        const sat = 1.22;
-        dst[p] = clamp(lum + (nr - lum) * sat, 0, 255);
-        dst[p + 1] = clamp(lum + (ng - lum) * sat, 0, 255);
-        dst[p + 2] = clamp(lum + (nb - lum) * sat, 0, 255);
-        dst[p + 3] = 255;
+
+        if ((lum > 234 && chroma < 55) || (lum > 206 && chroma < 68 && minC > 168)) {
+          // 纯白底色强力净化：彻底抹除淡黄/橘褐阴影斑块
+          dst[p] = 255;
+          dst[p + 1] = 255;
+          dst[p + 2] = 255;
+          dst[p + 3] = 255;
+        } else if (chroma < 40) {
+          // 黑字、手写笔迹与灰阴影过渡：中性纯黑增强，细笔画不断笔、更饱满清晰
+          let v = softInkCurve(lum, contrastFactor * 1.15);
+          if (v > 238) v = 255;
+          dst[p] = v;
+          dst[p + 1] = v;
+          dst[p + 2] = v;
+          dst[p + 3] = 255;
+        } else {
+          // 真正的高饱和彩色内容（红章、蓝笔批注）：鲜明保留
+          const colorBlend = clamp((chroma - 40) / 30, 0, 1);
+          const cr = softInkCurve(nr, contrastFactor);
+          const cg = softInkCurve(ng, contrastFactor);
+          const cb = softInkCurve(nb, contrastFactor);
+          const clum = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+          const sat = 1 + 0.2 * colorBlend;
+          dst[p] = clamp(clum + (cr - clum) * sat, 0, 255);
+          dst[p + 1] = clamp(clum + (cg - clum) * sat, 0, 255);
+          dst[p + 2] = clamp(clum + (cb - clum) * sat, 0, 255);
+          dst[p + 3] = 255;
+        }
       } else if (filter === 'bw') {
         const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
-        const mid = clamp(188 - brightShift * 1.1, 120, 228);
-        const halfBand = clamp(42 / contrastFactor, 12, 65);
+        const mid = clamp(182 - brightShift * 1.1, 115, 224);
+        const halfBand = clamp(34 / contrastFactor, 10, 58);
         let v;
         if (lum >= mid + halfBand) v = 255;
         else if (lum <= mid - halfBand) v = 0;
@@ -1209,10 +1365,11 @@ export function applyScanFilter(
         dst[p + 3] = 255;
       } else if (filter === 'gray') {
         let lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
-        const whiteCut = clamp(234 - brightShift * 0.65, 190, 252);
-        const blackCut = clamp(22 + contrast * 0.35, 0, 65);
+        const whiteCut = clamp(218 - brightShift * 0.7, 180, 246);
+        const blackCut = clamp(28 + contrast * 0.4, 4, 72);
         lum = clamp(((lum - blackCut) / Math.max(40, whiteCut - blackCut)) * 255, 0, 255);
-        lum = softToneCurve(lum, contrastFactor * 1.05);
+        lum = softToneCurve(lum, contrastFactor * 1.1);
+        if (lum > 240) lum = 255;
         dst[p] = lum;
         dst[p + 1] = lum;
         dst[p + 2] = lum;
@@ -1234,19 +1391,81 @@ export function applyScanFilter(
     }
   }
 
+  // 对纯白扫描类滤镜执行轻度外缘残留黑角清除（仅清除紧贴画布边缘的暗块，绝不碰正文）
+  if (filter === 'magic' || filter === 'bw' || filter === 'gray') {
+    cleanEdgeDarkArtifacts(dst, w, h);
+  }
+
   if (filter === 'magic' || filter === 'gray') {
-    applyLightSharpen(dst, w, h, 0.28);
+    applyLightSharpen(dst, w, h, 0.26);
   }
 
   ctx.putImageData(outImg, 0, 0);
   return out;
 }
 
+/**
+ * 清除紧贴画布最外缘残留的微小桌面暗条/边角阴影（仅从 4 条外边缘向内泛洪非纯白连通暗区，且限制深度 ≤ 6% 防误伤文字）
+ */
+function cleanEdgeDarkArtifacts(rgba, w, h) {
+  const maxDepthX = Math.max(8, Math.round(w * 0.06));
+  const maxDepthY = Math.max(8, Math.round(h * 0.05));
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(Math.min(w * h, (w * maxDepthY + h * maxDepthX) * 4));
+
+  const isDarkEdgePixel = (idx) => {
+    const p = idx * 4;
+    return rgba[p] < 235 || rgba[p + 1] < 235 || rgba[p + 2] < 235;
+  };
+  const inBorderBand = (x, y) =>
+    x < maxDepthX || x >= w - maxDepthX || y < maxDepthY || y >= h - maxDepthY;
+
+  let head = 0, tail = 0;
+  const seed = (x, y) => {
+    const idx = y * w + x;
+    if (!visited[idx] && isDarkEdgePixel(idx)) {
+      visited[idx] = 1;
+      if (tail < queue.length) queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < w; x++) { seed(x, 0); seed(x, h - 1); }
+  for (let y = 0; y < h; y++) { seed(0, y); seed(w - 1, y); }
+
+  while (head < tail) {
+    const idx = queue[head++];
+    const p = idx * 4;
+    rgba[p] = 255;
+    rgba[p + 1] = 255;
+    rgba[p + 2] = 255;
+
+    const x = idx % w;
+    const y = (idx / w) | 0;
+    const neighbors = [
+      [x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1],
+    ];
+    for (const [nx, ny] of neighbors) {
+      if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+      if (!inBorderBand(nx, ny)) continue;
+      const nIdx = ny * w + nx;
+      if (!visited[nIdx] && isDarkEdgePixel(nIdx)) {
+        visited[nIdx] = 1;
+        if (tail < queue.length) queue[tail++] = nIdx;
+      }
+    }
+  }
+}
+
+/**
+ * 小尺度紧贴曲面纸张光照背景估计：
+ * 使用较高分辨率 (320px) + 刚好跨过文字笔画的小半径膨胀 (r=3~5) + 轻平滑 (r=3)
+ * 彻底杜绝大半径膨胀把强光亮斑污染进阴影区导致的“黄褐色阴影云雾”！
+ */
 function estimatePaperBackground(canvas) {
-  const maxS = 220;
+  const maxS = 320;
   const scale = Math.min(1, maxS / Math.max(canvas.width, canvas.height));
-  const w = Math.max(24, Math.round(canvas.width * scale));
-  const h = Math.max(24, Math.round(canvas.height * scale));
+  const w = Math.max(32, Math.round(canvas.width * scale));
+  const h = Math.max(32, Math.round(canvas.height * scale));
 
   const small = document.createElement('canvas');
   small.width = w;
@@ -1265,12 +1484,13 @@ function estimatePaperBackground(canvas) {
     b[i] = data[p + 2];
   }
 
-  const dilateR = clamp(Math.round(Math.min(w, h) * 0.045), 5, 11);
+  // 小半径（占短边 ~1.8%，刚好抹净黑体标题笔画但严密贴合手机阴影与反光边缘！）
+  const dilateR = clamp(Math.round(Math.min(w, h) * 0.018), 3, 5);
   r = separableMaxFilter(r, w, h, dilateR);
   g = separableMaxFilter(g, w, h, dilateR);
   b = separableMaxFilter(b, w, h, dilateR);
 
-  const blurR = clamp(Math.round(dilateR * 0.85), 4, 9);
+  const blurR = clamp(Math.round(dilateR * 0.8), 2, 4);
   r = boxBlur2Pass(r, w, h, blurR);
   g = boxBlur2Pass(g, w, h, blurR);
   b = boxBlur2Pass(b, w, h, blurR);
@@ -1384,6 +1604,16 @@ function applyLightSharpen(rgba, w, h, amount = 0.25) {
       }
     }
   }
+}
+
+function softInkCurve(v, contrastFactor) {
+  // 专为文档墨迹设计的非线性加深曲线：暗部和细笔画压实变黑，高光快速趋白
+  let t = clamp(v / 255, 0, 1);
+  // 轻微加深中暗部（防止细小宋体横笔发虚）
+  t = Math.pow(t, 1.24);
+  t = clamp((t - 0.56) * (1.18 * contrastFactor) + 0.58, 0, 1);
+  const s = t * t * (3 - 2 * t);
+  return (t * 0.55 + s * 0.45) * 255;
 }
 
 function softToneCurve(v, contrastFactor) {
