@@ -12,6 +12,8 @@ import {
   applyScanFilter,
   detectTextSkewAngle,
   rotateCanvasDeskew,
+  rectifyDocumentPerspectiveByText,
+  applyTextRectifyQuad,
 } from './scanner-engine.js';
 import { generatePdfFromCanvases, stitchCanvasesVertically } from './pdf-generator.js';
 import { CropOverlayController } from './crop-overlay.js';
@@ -238,15 +240,23 @@ function bindEvents() {
   $('btn-auto-deskew').addEventListener('click', () => {
     const page = getActivePage();
     if (!page) return;
-    const det = detectTextSkewAngle(page.filteredCanvas || page.warpedCanvas);
-    page.skewAngle = det.angle;
+    const baseFiltered = applyScanFilter(page.warpedCanvas, {
+      filter: page.filter,
+      brightness: page.brightness,
+      contrast: page.contrast,
+    });
+    const fillColor = page.filter === 'original' ? '#f8fafc' : '#ffffff';
+    const rect = rectifyDocumentPerspectiveByText(baseFiltered, fillColor);
+    page.textRectifyQuad = rect.normQuad || null;
+    page.skewAngle = rect.normQuad ? 0 : (rect.residualAngle || 0);
+    page.filteredCanvas = rect.normQuad ? rect.canvas : baseFiltered;
     syncAdjustSliders(page);
     reapplyDeskewOnPage(page);
     renderWorkspace();
     showToast(
-      Math.abs(det.angle) >= 0.5
-        ? `已自动扶正文字（校正 ${formatAngle(det.angle)}）✨`
-        : '当前页面文字已基本水平，无需旋转'
+      rect.rectified
+        ? '已自动完成文字透视拉直与水平扶正 ✨'
+        : '当前页面文字已横平竖直，无需矫正'
     );
   });
 
@@ -256,10 +266,11 @@ function bindEvents() {
     page.brightness = 0;
     page.contrast = 0;
     page.skewAngle = 0;
+    page.textRectifyQuad = null;
     syncAdjustSliders(page);
     reapplyFilterOnPage(page);
     renderWorkspace();
-    showToast('已恢复默认调色与角度');
+    showToast('已恢复默认调色与原始角度');
   });
 
   $('btn-apply-all-filter').addEventListener('click', async () => {
@@ -392,13 +403,15 @@ async function processIncomingSources(sources, { forceAppend = false } = {}) {
         brightness: 0,
         contrast: 0,
         skewAngle: 0,
+        textRectifyQuad: null,
+        textRectified: false,
         warpedCanvas: null,
         filteredCanvas: null,
         resultCanvas: null,
         thumbUrl: '',
       };
 
-      // 执行透视拉直 + 去阴影滤镜 + 自动文字行扶正
+      // 执行透视拉直 + 去阴影滤镜 + 双消影点文字几何透视拉直扶正
       rebuildPageFull(page, { autoDeskew: true });
 
       if (!forceAppend && i === 0 && state.pages.length === 0) {
@@ -420,7 +433,9 @@ async function processIncomingSources(sources, { forceAppend = false } = {}) {
       renderWorkspace();
       const cur = getActivePage();
       if (total > 1) {
-        showToast(`已自动拉直扶正并生成 ${total} 页高清扫描件 ✨`);
+        showToast(`已自动透视拉直并生成 ${total} 页高清扫描件 ✨`);
+      } else if (cur?.textRectified) {
+        showToast('已自动完成文字透视拉直与纯白增强 ✨');
       } else if (cur && Math.abs(cur.skewAngle) >= 0.6) {
         showToast(`已自动扶正文字（${formatAngle(cur.skewAngle)}）并去阴影 ✨`);
       } else {
@@ -440,24 +455,44 @@ async function processIncomingSources(sources, { forceAppend = false } = {}) {
 
 function rebuildPageFull(page, { autoDeskew = true } = {}) {
   page.warpedCanvas = warpPerspective(page.srcCanvas, page.quad, 1800);
-  page.filteredCanvas = applyScanFilter(page.warpedCanvas, {
+  const rawFiltered = applyScanFilter(page.warpedCanvas, {
     filter: page.filter,
     brightness: page.brightness,
     contrast: page.contrast,
   });
+  const fillColor = page.filter === 'original' ? '#f8fafc' : '#ffffff';
+
   if (autoDeskew) {
-    const skew = detectTextSkewAngle(page.filteredCanvas);
-    page.skewAngle = skew.angle;
+    // 使用双消影点文字几何透视反演，彻底矫正上下反向斜行与梯形畸变
+    const rect = rectifyDocumentPerspectiveByText(rawFiltered, fillColor);
+    page.textRectifyQuad = rect.normQuad || null;
+    page.textRectified = Boolean(rect.rectified && rect.normQuad);
+    if (rect.normQuad) {
+      page.filteredCanvas = rect.canvas;
+      page.skewAngle = 0;
+    } else {
+      page.filteredCanvas = rawFiltered;
+      page.skewAngle = rect.residualAngle || 0;
+    }
+  } else {
+    page.filteredCanvas = page.textRectifyQuad
+      ? applyTextRectifyQuad(rawFiltered, page.textRectifyQuad, fillColor)
+      : rawFiltered;
   }
+
   reapplyDeskewOnPage(page);
 }
 
 function reapplyFilterOnPage(page) {
-  page.filteredCanvas = applyScanFilter(page.warpedCanvas, {
+  const rawFiltered = applyScanFilter(page.warpedCanvas, {
     filter: page.filter,
     brightness: page.brightness,
     contrast: page.contrast,
   });
+  const fillColor = page.filter === 'original' ? '#f8fafc' : '#ffffff';
+  page.filteredCanvas = page.textRectifyQuad
+    ? applyTextRectifyQuad(rawFiltered, page.textRectifyQuad, fillColor)
+    : rawFiltered;
   reapplyDeskewOnPage(page);
 }
 

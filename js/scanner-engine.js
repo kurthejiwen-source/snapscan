@@ -162,17 +162,19 @@ export function detectDocumentQuad(srcCanvas) {
 }
 
 /**
- * 独立四边桌面暗边检测 + RANSAC 直线拟合：
- * 完美解决“近拍 A4 纸只有左侧或上下 1~2 条边露出黑桌面”时留黑边、梯形歪斜的问题！
+ * 独立四边桌面暗边检测 + RANSAC 直线拟合（防切阴影加强版）：
+ * 仅切除真正极暗、与纸张之间存在陡峭物理边缘阶跃的外部桌面黑条（最大深度 ≤ 14%），
+ * 严禁把纸张上的柔和手机阴影或包含文字的区域误切掉！
  */
 function detectByIndependentSides(rgba, blurred, centerLum, w, h) {
   const paperLumRef = Math.max(150, centerLum);
-  // 判定像素属于外部暗桌面：显著暗于纸面中心亮度
-  const darkThresh = Math.min(paperLumRef - 42, paperLumRef * 0.72);
-  const brightThresh = Math.max(darkThresh + 22, paperLumRef * 0.80);
+  // 严格极暗门槛：必须是明显黑/深色桌面（绝不把灰度 120~160 的纸上阴影当成桌面）
+  const darkThresh = Math.min(105, paperLumRef * 0.56);
+  const brightThresh = Math.max(darkThresh + 36, paperLumRef * 0.78);
 
-  const maxDepthX = Math.round(w * 0.28);
-  const maxDepthY = Math.round(h * 0.25);
+  // 最大只切外圈 14%，防止大块顶部阴影把标题/甲方/乙方裁掉
+  const maxDepthX = Math.round(w * 0.14);
+  const maxDepthY = Math.round(h * 0.14);
 
   const scanSide = (side) => {
     const pts = [];
@@ -184,16 +186,16 @@ function detectByIndependentSides(rgba, blurred, centerLum, w, h) {
       const dir = side === 'left' ? 1 : -1;
       const startX = side === 'left' ? 1 : w - 2;
       for (let y = y0; y < y1; y += 3) {
-        const startLum = blurred[y * w + startX];
-        if (startLum > darkThresh) continue; // 该行外缘本身就是白纸
+        if (blurred[y * w + startX] > darkThresh) continue;
         for (let d = 2; d < maxDepthX; d++) {
           const x = startX + dir * d;
           const lum = blurred[y * w + x];
           if (lum >= brightThresh) {
-            // 确认往纸张内部再走 6px 依然保持明亮（避免误踩到黑桌反光点）
-            const checkX = clamp(x + dir * 6, 0, w - 1);
-            if (blurred[y * w + checkX] >= brightThresh - 10) {
-              pts.push({ x: x + dir * 2, y }); // 向纸内微收 2px 吃净黑边毛刺
+            // 强制校验 4px 内存在陡峭纸边跃变（区分锐利纸边 vs 柔和阴影渐变）
+            const prevX = clamp(x - dir * 4, 0, w - 1);
+            const checkX = clamp(x + dir * 5, 0, w - 1);
+            if (lum - blurred[y * w + prevX] >= 28 && blurred[y * w + checkX] >= brightThresh - 10) {
+              pts.push({ x: x + dir * 2, y });
               break;
             }
           }
@@ -205,14 +207,14 @@ function detectByIndependentSides(rgba, blurred, centerLum, w, h) {
       const dir = side === 'top' ? 1 : -1;
       const startY = side === 'top' ? 1 : h - 2;
       for (let x = x0; x < x1; x += 3) {
-        const startLum = blurred[startY * w + x];
-        if (startLum > darkThresh) continue;
+        if (blurred[startY * w + x] > darkThresh) continue;
         for (let d = 2; d < maxDepthY; d++) {
           const y = startY + dir * d;
           const lum = blurred[y * w + x];
           if (lum >= brightThresh) {
-            const checkY = clamp(y + dir * 6, 0, h - 1);
-            if (blurred[checkY * w + x] >= brightThresh - 10) {
+            const prevY = clamp(y - dir * 4, 0, h - 1);
+            const checkY = clamp(y + dir * 5, 0, h - 1);
+            if (lum - blurred[prevY * w + x] >= 28 && blurred[checkY * w + x] >= brightThresh - 10) {
               pts.push({ x, y: y + dir * 2 });
               break;
             }
@@ -221,9 +223,9 @@ function detectByIndependentSides(rgba, blurred, centerLum, w, h) {
       }
     }
 
-    if (pts.length < Math.max(14, totalScans * 0.35)) return null;
-    const fitted = fitLineRansac(pts, 3.0);
-    if (!fitted || fitted.inliers < Math.max(12, pts.length * 0.52)) return null;
+    if (pts.length < Math.max(14, totalScans * 0.42)) return null;
+    const fitted = fitLineRansac(pts, 2.8);
+    if (!fitted || fitted.inliers < Math.max(12, pts.length * 0.58)) return null;
     return fitted.line;
   };
 
@@ -918,6 +920,526 @@ export function warpPerspective(srcCanvas, normQuad, maxOutDim = 1800) {
         dstData[idx] = 255;
         dstData[idx + 1] = 255;
         dstData[idx + 2] = 255;
+        dstData[idx + 3] = 255;
+      }
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  return outCanvas;
+}
+
+/**
+ * 双消影点文档文字几何透视反演矫正引擎 (Text-Based Perspective Rectification)
+ *
+ * 解决“即使看不到纸张四边，手机俯拍/侧拍导致的上下行反向倾斜、左窄右宽/上窄下宽梯形歪斜”：
+ * 1. 分别测量上半页与下半页文字行的精确倾斜角 (topAngle, botAngle) -> 锁定水平消影点
+ * 2. 沿文字行提取左右对齐边缘包络，拟合左右竖直边界斜率 (kLeft, kRight) -> 锁定竖直消影点
+ * 3. 若检测到明显梯形透视畸变或倾斜，直接求 4 边交点通过单应矩阵一次性拉成横平竖直的标准矩形！
+ *
+ * 返回：{ canvas, rectified, topAngle, botAngle, leftSlopeDeg, rightSlopeDeg, residualAngle }
+ */
+export function rectifyDocumentPerspectiveByText(srcCanvas, fillColor = '#ffffff') {
+  const maxWork = 420;
+  const scale = Math.min(1, maxWork / Math.max(srcCanvas.width, srcCanvas.height));
+  const w = Math.max(64, Math.round(srcCanvas.width * scale));
+  const h = Math.max(64, Math.round(srcCanvas.height * scale));
+
+  const work = document.createElement('canvas');
+  work.width = w;
+  work.height = h;
+  const ctx = work.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(srcCanvas, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  // 1. 提取文档内部清晰文字墨迹点（排除极外缘 3% 杂点）
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    gray[i] = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) | 0;
+  }
+
+  const xPad = Math.max(4, Math.round(w * 0.03));
+  const yPad = Math.max(4, Math.round(h * 0.03));
+  const inkX = [];
+  const inkY = [];
+  for (let y = yPad; y < h - yPad; y++) {
+    const row = y * w;
+    for (let x = xPad; x < w - xPad; x++) {
+      const g = gray[row + x];
+      if (g > 180) continue;
+      const lx = Math.max(0, x - 9);
+      const rx = Math.min(w - 1, x + 9);
+      const localRef = Math.max(
+        gray[row + lx],
+        gray[row + rx],
+        gray[Math.max(0, y - 6) * w + x],
+        gray[Math.min(h - 1, y + 6) * w + x]
+      );
+      if (localRef - g > 30) {
+        inkX.push(x);
+        inkY.push(y);
+      }
+    }
+  }
+
+  if (inkX.length < 220) {
+    return { canvas: srcCanvas, rectified: false, residualAngle: 0 };
+  }
+
+  // 计算文字主体纵向分布范围（3% ~ 97% 分位）
+  const yMin = percentile(inkY, 0.03);
+  const yMax = percentile(inkY, 0.97);
+  const ySpan = yMax - yMin;
+  if (ySpan < h * 0.35) {
+    return { canvas: srcCanvas, rectified: false, residualAngle: 0 };
+  }
+
+  const cx = w * 0.5;
+  const topCut = yMin + ySpan * 0.46;
+  const botCut = yMin + ySpan * 0.54;
+
+  const topPts = [];
+  const botPts = [];
+  for (let i = 0; i < inkX.length; i++) {
+    const x = inkX[i], y = inkY[i];
+    if (y <= topCut) topPts.push(x, y);
+    if (y >= botCut) botPts.push(x, y);
+  }
+
+  // 2. 分别测量上半区、下半区与全页文字行倾角
+  const topRes = measurePtsSkew(topPts, w, h, 16);
+  const botRes = measurePtsSkew(botPts, w, h, 16);
+  const fullPts = [];
+  for (let i = 0; i < inkX.length; i++) fullPts.push(inkX[i], inkY[i]);
+  const fullRes = measurePtsSkew(fullPts, w, h, 18);
+
+  if (!topRes.valid || !botRes.valid) {
+    // 只有整体有效时退化为纯旋转
+    if (fullRes.valid && Math.abs(fullRes.angle) >= 0.6) {
+      return {
+        canvas: rotateCanvasDeskew(srcCanvas, fullRes.angle, fillColor),
+        rectified: true,
+        residualAngle: fullRes.angle,
+      };
+    }
+    return { canvas: srcCanvas, rectified: false, residualAngle: 0 };
+  }
+
+  // 计算上下半区实际质心纵坐标 yTop, yBot
+  let yTopSum = 0, yBotSum = 0;
+  for (let i = 1; i < topPts.length; i += 2) yTopSum += topPts[i];
+  for (let i = 1; i < botPts.length; i += 2) yBotSum += botPts[i];
+  const yTop = yTopSum / (topPts.length / 2);
+  const yBot = yBotSum / (botPts.length / 2);
+
+  // 文字行在图像坐标系中的斜率 m = dy/dx = -tan(corrAngle)
+  const mTop = -Math.tan((topRes.angle * Math.PI) / 180);
+  const mBot = -Math.tan((botRes.angle * Math.PI) / 180);
+  const angleSpread = Math.abs(topRes.angle - botRes.angle);
+
+  // 3. 沿文字行方向拟合左右页边距竖直边界斜率 k = dx/dy
+  const { kLeft, kRight, leftValid, rightValid, xLeftMid, xRightMid } = estimateTextMarginSlopes(
+    inkX,
+    inkY,
+    yMin,
+    yMax,
+    yTop,
+    yBot,
+    mTop,
+    mBot,
+    w,
+    h
+  );
+
+  const avgCorrAngle = (topRes.angle + botRes.angle) * 0.5;
+  const avgM = (mTop + mBot) * 0.5;
+  // 与平均文字行严格垂直的理想竖直斜率 dx/dy = -avgM
+  const orthoK = -avgM;
+
+  const finalKLeft = leftValid ? clamp(kLeft, -0.22, 0.22) : orthoK;
+  const finalKRight = rightValid ? clamp(kRight, -0.22, 0.22) : (leftValid ? clamp(2 * orthoK - finalKLeft, -0.22, 0.22) : orthoK);
+
+  const vertSpreadDeg = Math.abs((Math.atan(finalKLeft) - Math.atan(finalKRight)) * (180 / Math.PI));
+  const leftShearDeg = Math.abs((Math.atan(finalKLeft) - Math.atan(orthoK)) * (180 / Math.PI));
+  const rightShearDeg = Math.abs((Math.atan(finalKRight) - Math.atan(orthoK)) * (180 / Math.PI));
+
+  // 判断是否存在值得做透视反演的梯形/剪切/倾斜畸变
+  const needsPerspective =
+    angleSpread >= 0.9 || vertSpreadDeg >= 1.2 || leftShearDeg >= 1.2 || rightShearDeg >= 1.2;
+
+  if (!needsPerspective) {
+    if (Math.abs(avgCorrAngle) >= 0.6) {
+      return {
+        canvas: rotateCanvasDeskew(srcCanvas, avgCorrAngle, fillColor),
+        rectified: true,
+        topAngle: topRes.angle,
+        botAngle: botRes.angle,
+        residualAngle: avgCorrAngle,
+      };
+    }
+    return { canvas: srcCanvas, rectified: false, residualAngle: 0 };
+  }
+
+  // 4. 构造双消影点外扩透视源四边形（精确包住整张原图全部文字，绝不切字！）
+  const yMid = (yTop + yBot) * 0.5;
+  const dySpan = Math.max(20, yBot - yTop);
+  const dmDy = (mBot - mTop) / dySpan;
+
+  // 外推顶部线 (y = 0) 与底部线 (y = h - 1) 的斜率（适度限幅保证射影稳定）
+  const mAtTop = clamp(mTop + dmDy * (0 - yTop), -0.35, 0.35);
+  const mAtBot = clamp(mBot + dmDy * (h - 1 - yBot), -0.35, 0.35);
+
+  // 为确保 4 条直线完整包住原图全部文字内容，取所有墨迹点在 4 条方向上的最外侧偏移再加安全页边距
+  const padX = w * 0.04;
+  const padY = h * 0.035;
+
+  let minTopOffset = Infinity;
+  let maxBotOffset = -Infinity;
+  let minLeftOffset = Infinity;
+  let maxRightOffset = -Infinity;
+
+  for (let i = 0; i < inkX.length; i++) {
+    const x = inkX[i], y = inkY[i];
+    // 顶部线形式：y - mAtTop * (x - cx) = cTop
+    const cT = y - mAtTop * (x - cx);
+    if (cT < minTopOffset) minTopOffset = cT;
+    const cB = y - mAtBot * (x - cx);
+    if (cB > maxBotOffset) maxBotOffset = cB;
+    // 左/右线形式：x - k * (y - yMid) = cX
+    const cL = x - finalKLeft * (y - yMid);
+    if (cL < minLeftOffset) minLeftOffset = cL;
+    const cR = x - finalKRight * (y - yMid);
+    if (cR > maxRightOffset) maxRightOffset = cR;
+  }
+
+  const cTop = minTopOffset - padY;
+  const cBot = maxBotOffset + padY;
+  const cLeft = minLeftOffset - padX;
+  const cRight = maxRightOffset + padX;
+
+  // 4 条直线标准式 ax + by + c = 0：
+  // Top:   -mAtTop * x + y + (mAtTop * cx - cTop) = 0
+  // Bot:   -mAtBot * x + y + (mAtBot * cx - cBot) = 0
+  // Left:  x - finalKLeft * y + (finalKLeft * yMid - cLeft) = 0
+  // Right: x - finalKRight * y + (finalKRight * yMid - cRight) = 0
+  const lineTop = { a: -mAtTop, b: 1, c: mAtTop * cx - cTop };
+  const lineBot = { a: -mAtBot, b: 1, c: mAtBot * cx - cBot };
+  const lineLeft = { a: 1, b: -finalKLeft, c: finalKLeft * yMid - cLeft };
+  const lineRight = { a: 1, b: -finalKRight, c: finalKRight * yMid - cRight };
+
+  const tl = intersectLines(lineLeft, lineTop);
+  const tr = intersectLines(lineTop, lineRight);
+  const br = intersectLines(lineRight, lineBot);
+  const bl = intersectLines(lineBot, lineLeft);
+
+  if (!tl || !tr || !br || !bl) {
+    return { canvas: srcCanvas, rectified: false, residualAngle: 0 };
+  }
+
+  // 安全检查：确保反投影四边形合理凸且未发生过度拉伸
+  const quad = [tl, tr, br, bl];
+  const area = polygonArea(quad);
+  if (area < w * h * 0.25 || area > w * h * 2.2) {
+    return { canvas: srcCanvas, rectified: false, residualAngle: 0 };
+  }
+
+  // 将工作坐标映射回原图归一化坐标（允许轻微越界，warpPerspective 越界处自动填纯白）
+  const normQuad = quad.map((p) => ({ x: p.x / w, y: p.y / h }));
+  const rectifiedRaw = warpPerspectiveAllowOutside(srcCanvas, normQuad, Math.max(srcCanvas.width, srcCanvas.height, 1800), fillColor);
+
+  // 温和保留舒适对称白边距（约 4.5% 页边距，对标标准 A4 扫描件排版）
+  const finalCanvas = fillColor === '#ffffff' ? trimExcessWhiteMargins(rectifiedRaw, 0.045) : rectifiedRaw;
+
+  return {
+    canvas: finalCanvas,
+    rectified: true,
+    normQuad,
+    topAngle: topRes.angle,
+    botAngle: botRes.angle,
+    leftSlopeDeg: +((Math.atan(finalKLeft) * 180) / Math.PI).toFixed(2),
+    rightSlopeDeg: +((Math.atan(finalKRight) * 180) / Math.PI).toFixed(2),
+    residualAngle: 0,
+  };
+}
+
+/**
+ * 复用已计算好的文字几何透视反演四边形（切换滤镜/调色时毫秒级保持笔直状态）
+ */
+export function applyTextRectifyQuad(srcCanvas, normQuad, fillColor = '#ffffff') {
+  if (!normQuad) return srcCanvas;
+  const rectifiedRaw = warpPerspectiveAllowOutside(
+    srcCanvas,
+    normQuad,
+    Math.max(srcCanvas.width, srcCanvas.height, 1800),
+    fillColor
+  );
+  return fillColor === '#ffffff' ? trimExcessWhiteMargins(rectifiedRaw, 0.045) : rectifiedRaw;
+}
+
+/**
+ * 辅助：测量给定点集 [x0, y0, x1, y1, ...] 的精确文字行顺时针扶正角
+ */
+function measurePtsSkew(pts, w, h, maxRangeDeg = 18) {
+  const n = pts.length >> 1;
+  if (n < 90) return { angle: 0, confidence: 0, valid: false };
+
+  const stride = Math.max(1, Math.floor(n / 3000));
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const sx = [];
+  const sy = [];
+  for (let i = 0; i < n; i += stride) {
+    sx.push(pts[i * 2] - cx);
+    sy.push(pts[i * 2 + 1] - cy);
+  }
+
+  const diag = Math.ceil(Math.hypot(w, h)) + 4;
+  const halfDiag = diag >> 1;
+  const hist = new Int32Array(diag);
+
+  const evalAngle = (deg) => {
+    const rad = (deg * Math.PI) / 180;
+    const sinA = Math.sin(rad);
+    const cosA = Math.cos(rad);
+    hist.fill(0);
+    for (let i = 0; i < sx.length; i++) {
+      const yr = Math.round(sx[i] * sinA + sy[i] * cosA) + halfDiag;
+      if (yr >= 0 && yr < diag) hist[yr]++;
+    }
+    let sqSum = 0, diffSum = 0, prev = hist[0];
+    for (let i = 1; i < diag; i++) {
+      const cur = hist[i];
+      sqSum += cur * cur;
+      const d = cur - prev;
+      diffSum += d * d;
+      prev = cur;
+    }
+    return sqSum * 0.45 + diffSum * 0.55;
+  };
+
+  const coarse = [];
+  let bestDeg = 0, bestSc = -1;
+  for (let deg = -maxRangeDeg; deg <= maxRangeDeg; deg += 1.0) {
+    const sc = evalAngle(deg);
+    coarse.push(sc);
+    if (sc > bestSc) { bestSc = sc; bestDeg = deg; }
+  }
+
+  const lo = Math.max(-maxRangeDeg, bestDeg - 1.5);
+  const hi = Math.min(maxRangeDeg, bestDeg + 1.5);
+  for (let deg = lo; deg <= hi + 0.001; deg += 0.15) {
+    const sc = evalAngle(deg);
+    if (sc > bestSc) { bestSc = sc; bestDeg = deg; }
+  }
+
+  const med = median(coarse) || 1;
+  const conf = bestSc / med;
+  return {
+    angle: Math.round(bestDeg * 10) / 10,
+    confidence: conf,
+    valid: conf >= 1.18,
+  };
+}
+
+/**
+ * 提取文字区域的左右对齐边界点并拟合左右边界斜率 k = dx/dy
+ * 采用“外侧包络偏向 RANSAC”，天然忽略首行缩进与短条款行尾！
+ */
+function estimateTextMarginSlopes(inkX, inkY, yMin, yMax, yTop, yBot, mTop, mBot, w, h) {
+  const numStrips = 28;
+  const stripH = (yMax - yMin) / numStrips;
+  if (stripH < 4) {
+    return { kLeft: 0, kRight: 0, leftValid: false, rightValid: false, xLeftMid: 0, xRightMid: w };
+  }
+
+  const stripBuckets = Array.from({ length: numStrips }, () => []);
+  const cx = w * 0.5;
+  const dySpan = Math.max(20, yBot - yTop);
+
+  for (let i = 0; i < inkX.length; i++) {
+    const x = inkX[i], y = inkY[i];
+    // 按当前行斜率把点投影到中心线纵坐标 yProj，保证同一斜行文字落进同一个水平带！
+    const t = clamp((y - yTop) / dySpan, 0, 1);
+    const m = mTop + (mBot - mTop) * t;
+    const yProj = y - m * (x - cx);
+    const idx = Math.floor((yProj - yMin) / stripH);
+    if (idx >= 0 && idx < numStrips) {
+      stripBuckets[idx].push({ x, y });
+    }
+  }
+
+  const leftPts = [];
+  const rightPts = [];
+  for (let s = 0; s < numStrips; s++) {
+    const pts = stripBuckets[s];
+    if (pts.length < 18) continue;
+    pts.sort((a, b) => a.x - b.x);
+    // 取 2% 分位和 98% 分位，排除个别孤立黑点干扰
+    const lp = pts[Math.floor(pts.length * 0.02)];
+    const rp = pts[Math.min(pts.length - 1, Math.floor(pts.length * 0.98))];
+    // 只接受有效宽度超过页面 35% 的文本行（过滤居中标题和孤立日期）
+    if (rp.x - lp.x > w * 0.35) {
+      leftPts.push(lp);
+      rightPts.push(rp);
+    }
+  }
+
+  const fitMargin = (pts, isLeft) => {
+    if (pts.length < 6) return { valid: false, k: 0, b: 0 };
+    const yMid = (yTop + yBot) * 0.5;
+    let bestScore = -1;
+    let bestInliers = [];
+    const tol = Math.max(3.5, w * 0.014);
+
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 1; j < pts.length; j++) {
+        const dy = pts[j].y - pts[i].y;
+        if (Math.abs(dy) < (yMax - yMin) * 0.25) continue;
+        const k = (pts[j].x - pts[i].x) / dy;
+        if (Math.abs(k) > 0.24) continue;
+        const xAtMid = pts[i].x + k * (yMid - pts[i].y);
+
+        let inliers = [];
+        let outsideViolations = 0;
+        for (let m = 0; m < pts.length; m++) {
+          const predX = xAtMid + k * (pts[m].y - yMid);
+          const diff = pts[m].x - predX;
+          if (Math.abs(diff) <= tol) {
+            inliers.push(pts[m]);
+          } else if ((isLeft && diff < -tol) || (!isLeft && diff > tol)) {
+            // 如果有很多行文字越过了这条边，说明它不是真正的外边界（而是首行缩进线！）
+            outsideViolations++;
+          }
+        }
+        const score = inliers.length - outsideViolations * 2.5;
+        if (score > bestScore && inliers.length >= 5) {
+          bestScore = score;
+          bestInliers = inliers;
+        }
+      }
+    }
+
+    if (bestInliers.length < Math.max(5, pts.length * 0.32)) {
+      return { valid: false, k: 0, b: 0 };
+    }
+
+    // 最小二乘精修 x = k * (y - yMid) + b
+    let sy = 0, sx = 0, syy = 0, sxy = 0;
+    const n = bestInliers.length;
+    for (const p of bestInliers) {
+      const dy = p.y - yMid;
+      sy += dy; sx += p.x; syy += dy * dy; sxy += dy * p.x;
+    }
+    const denom = n * syy - sy * sy;
+    if (Math.abs(denom) < 1e-4) return { valid: false, k: 0, b: 0 };
+    const k = (n * sxy - sy * sx) / denom;
+    const b = (sx - k * sy) / n;
+    return { valid: true, k, b };
+  };
+
+  const L = fitMargin(leftPts, true);
+  const R = fitMargin(rightPts, false);
+  return {
+    kLeft: L.k,
+    kRight: R.k,
+    leftValid: L.valid,
+    rightValid: R.valid,
+    xLeftMid: L.b,
+    xRightMid: R.b,
+  };
+}
+
+/**
+ * 支持源四边形略微外扩出画布边界的透视反投影（越界处用纯白无缝填补，绝不裁切角落文字）
+ */
+function warpPerspectiveAllowOutside(srcCanvas, normQuad, maxOutDim = 1800, fillColor = '#ffffff') {
+  const sw = srcCanvas.width;
+  const sh = srcCanvas.height;
+  const srcPts = normQuad.map((p) => ({ x: p.x * sw, y: p.y * sh }));
+  const [tl, tr, br, bl] = srcPts;
+
+  const dstW = Math.max(Math.hypot(tr.x - tl.x, tr.y - tl.y), Math.hypot(br.x - bl.x, br.y - bl.y));
+  const dstH = Math.max(Math.hypot(bl.x - tl.x, bl.y - tl.y), Math.hypot(br.x - tr.x, br.y - tr.y));
+
+  const scale = Math.min(1, maxOutDim / Math.max(dstW, dstH, 1));
+  const outW = Math.max(64, Math.round(dstW * scale));
+  const outH = Math.max(64, Math.round(dstH * scale));
+
+  const dstPts = [
+    { x: 0, y: 0 },
+    { x: outW - 1, y: 0 },
+    { x: outW - 1, y: outH - 1 },
+    { x: 0, y: outH - 1 },
+  ];
+
+  const H = computeHomography(dstPts, srcPts);
+  const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+  const srcData = srcCtx.getImageData(0, 0, sw, sh).data;
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const outCtx = outCanvas.getContext('2d', { willReadFrequently: true });
+  const outImg = outCtx.createImageData(outW, outH);
+  const dstData = outImg.data;
+
+  const fillR = fillColor === '#ffffff' ? 255 : 248;
+  const fillG = fillColor === '#ffffff' ? 255 : 250;
+  const fillB = fillColor === '#ffffff' ? 255 : 252;
+
+  const h0 = H[0], h1 = H[1], h2 = H[2];
+  const h3 = H[3], h4 = H[4], h5 = H[5];
+  const h6 = H[6], h7 = H[7], h8 = H[8];
+  const maxX = sw - 1.001;
+  const maxY = sh - 1.001;
+
+  for (let y = 0; y < outH; y++) {
+    const rowOff = y * outW * 4;
+    const hy0 = h1 * y + h2;
+    const hy3 = h4 * y + h5;
+    const hy6 = h7 * y + h8;
+
+    for (let x = 0; x < outW; x++) {
+      const denom = h6 * x + hy6;
+      const u = (h0 * x + hy0) / denom;
+      const v = (h3 * x + hy3) / denom;
+
+      const idx = rowOff + x * 4;
+      if (u >= 0 && u <= maxX && v >= 0 && v <= maxY) {
+        const x0 = u | 0;
+        const y0 = v | 0;
+        const fx = u - x0;
+        const fy = v - y0;
+        const invFx = 1 - fx;
+        const invFy = 1 - fy;
+
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+
+        const i00 = (y0 * sw + x0) * 4;
+        const i10 = i00 + 4;
+        const i01 = i00 + sw * 4;
+        const i11 = i01 + 4;
+
+        dstData[idx] =
+          srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11;
+        dstData[idx + 1] =
+          srcData[i00 + 1] * w00 +
+          srcData[i10 + 1] * w10 +
+          srcData[i01 + 1] * w01 +
+          srcData[i11 + 1] * w11;
+        dstData[idx + 2] =
+          srcData[i00 + 2] * w00 +
+          srcData[i10 + 2] * w10 +
+          srcData[i01 + 2] * w01 +
+          srcData[i11 + 2] * w11;
+        dstData[idx + 3] = 255;
+      } else {
+        dstData[idx] = fillR;
+        dstData[idx + 1] = fillG;
+        dstData[idx + 2] = fillB;
         dstData[idx + 3] = 255;
       }
     }
