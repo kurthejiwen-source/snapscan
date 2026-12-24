@@ -1829,9 +1829,9 @@ export function applyScanFilter(
       let nb = Math.min(255, (b0 / bb) * 255);
 
       if (filter === 'magic') {
-        // 专业文档扫描增强 (对标扫描全能王/WPS纯净白底 + 饱满黑字 + 红章保留)：
-        const whiteCut = clamp(222 - brightShift * 0.75, 182, 246);
-        const blackCut = clamp(42 + contrast * 0.45, 10, 90);
+        // 专业文档扫描增强 (v5 零瑕疵纯白底 + 饱满墨字 + 红章保留)：
+        const whiteCut = clamp(210 - brightShift * 0.75, 174, 240);
+        const blackCut = clamp(44 + contrast * 0.45, 10, 92);
         const span = Math.max(40, whiteCut - blackCut);
 
         nr = clamp(((nr - blackCut) / span) * 255, 0, 255);
@@ -1843,23 +1843,23 @@ export function applyScanFilter(
         const chroma = maxC - minC;
         const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
 
-        if ((lum > 234 && chroma < 55) || (lum > 206 && chroma < 68 && minC > 168)) {
-          // 纯白底色强力净化：彻底抹除淡黄/橘褐阴影斑块
+        if ((lum > 226 && chroma < 58) || (lum > 198 && chroma < 72 && minC > 160)) {
+          // 纯白底色强力净化：彻底抹除淡黄/浅灰阴影斑块
           dst[p] = 255;
           dst[p + 1] = 255;
           dst[p + 2] = 255;
           dst[p + 3] = 255;
-        } else if (chroma < 40) {
-          // 黑字、手写笔迹与灰阴影过渡：中性纯黑增强，细笔画不断笔、更饱满清晰
-          let v = softInkCurve(lum, contrastFactor * 1.15);
-          if (v > 238) v = 255;
+        } else if (chroma < 42) {
+          // 黑字、手写笔迹与灰阴影过渡：中性纯黑增强，细笔画不断笔、高光压净
+          let v = softInkCurve(lum, contrastFactor * 1.18);
+          if (v > 224) v = 255;
           dst[p] = v;
           dst[p + 1] = v;
           dst[p + 2] = v;
           dst[p + 3] = 255;
         } else {
           // 真正的高饱和彩色内容（红章、蓝笔批注）：鲜明保留
-          const colorBlend = clamp((chroma - 40) / 30, 0, 1);
+          const colorBlend = clamp((chroma - 42) / 30, 0, 1);
           const cr = softInkCurve(nr, contrastFactor);
           const cg = softInkCurve(ng, contrastFactor);
           const cb = softInkCurve(nb, contrastFactor);
@@ -1913,17 +1913,59 @@ export function applyScanFilter(
     }
   }
 
-  // 对纯白扫描类滤镜执行轻度外缘残留黑角清除（仅清除紧贴画布边缘的暗块，绝不碰正文）
+  // 对纯白扫描类滤镜执行：1) 外缘残留黑角清除；2) 孤立浅灰阴影/折痕残斑手术刀级净化
   if (filter === 'magic' || filter === 'bw' || filter === 'gray') {
     cleanEdgeDarkArtifacts(dst, w, h);
   }
-
   if (filter === 'magic' || filter === 'gray') {
+    removeResidualShadowBlobs(dst, w, h);
     applyLightSharpen(dst, w, h, 0.26);
   }
 
   ctx.putImageData(outImg, 0, 0);
   return out;
+}
+
+/**
+ * 手术刀级残余浅灰阴影斑块清除器（零伤文字与红章）：
+ * - 先标记所有真正的文字/签名/表格深墨核心 (lum < 150) 与鲜艳彩色印章核心 (chroma >= 38)
+ * - 将核心安全区向外膨胀 4px，完整保护每一个汉字、标点和手写笔锋的抗锯齿柔和边缘
+ * - 凡落在安全区之外、且整体偏浅的低饱和浅灰斑块 (lum >= 162, chroma < 38)，一键抹净为纯白 #FFFFFF
+ */
+function removeResidualShadowBlobs(rgba, w, h) {
+  const n = w * h;
+  const coreMask = new Uint8Array(n);
+
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+    if (r === 255 && g === 255 && b === 255) continue;
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const chroma = maxC - minC;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    // 深墨核心或鲜艳印章/彩字核心受绝对保护
+    if (lum < 152 || chroma >= 38) {
+      coreMask[i] = 1;
+    }
+  }
+
+  // 快速可分离膨胀 r=4px 保护文字抗锯齿柔边与淡笔锋
+  const protectedMask = morphDilate(coreMask, w, h, 4);
+
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    if (protectedMask[i]) continue;
+    const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+    if (r === 255 && g === 255 && b === 255) continue;
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    // 落在文字保护区外的孤立浅灰阴影/指印/折痕残斑，彻底净化为纯白
+    if (lum >= 158 && maxC - minC < 42) {
+      rgba[p] = 255;
+      rgba[p + 1] = 255;
+      rgba[p + 2] = 255;
+    }
+  }
 }
 
 /**
