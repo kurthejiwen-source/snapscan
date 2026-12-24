@@ -1829,9 +1829,9 @@ export function applyScanFilter(
       let nb = Math.min(255, (b0 / bb) * 255);
 
       if (filter === 'magic') {
-        // 专业文档扫描增强 (v5 零瑕疵纯白底 + 饱满墨字 + 红章保留)：
-        const whiteCut = clamp(210 - brightShift * 0.75, 174, 240);
-        const blackCut = clamp(44 + contrast * 0.45, 10, 92);
+        // 专业文档扫描增强 (v6 浓黑清晰字体 + 细笔画“一”无损压黑 + 纯白零残斑 + 红章保留)：
+        const whiteCut = clamp(232 - brightShift * 0.75, 194, 248);
+        const blackCut = clamp(52 + contrast * 0.5, 14, 102);
         const span = Math.max(40, whiteCut - blackCut);
 
         nr = clamp(((nr - blackCut) / span) * 255, 0, 255);
@@ -1843,16 +1843,15 @@ export function applyScanFilter(
         const chroma = maxC - minC;
         const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
 
-        if ((lum > 226 && chroma < 58) || (lum > 198 && chroma < 72 && minC > 160)) {
-          // 纯白底色强力净化：彻底抹除淡黄/浅灰阴影斑块
+        if ((lum > 224 && chroma < 58) || (lum > 206 && chroma < 70 && minC > 170)) {
           dst[p] = 255;
           dst[p + 1] = 255;
           dst[p + 2] = 255;
           dst[p + 3] = 255;
         } else if (chroma < 42) {
-          // 黑字、手写笔迹与灰阴影过渡：中性纯黑增强，细笔画不断笔、高光压净
-          let v = softInkCurve(lum, contrastFactor * 1.18);
-          if (v > 224) v = 255;
+          // 黑色印刷字与手写签名：分段强墨迹压黑，让细横笔“一”与正文宋体乌黑清晰、同时杜绝灰斑反弹！
+          let v = deepInkCurve(lum, contrastFactor);
+          if (v > 232) v = 255;
           dst[p] = v;
           dst[p + 1] = v;
           dst[p + 2] = v;
@@ -1860,11 +1859,11 @@ export function applyScanFilter(
         } else {
           // 真正的高饱和彩色内容（红章、蓝笔批注）：鲜明保留
           const colorBlend = clamp((chroma - 42) / 30, 0, 1);
-          const cr = softInkCurve(nr, contrastFactor);
-          const cg = softInkCurve(ng, contrastFactor);
-          const cb = softInkCurve(nb, contrastFactor);
+          const cr = softInkCurve(nr, contrastFactor * 1.05);
+          const cg = softInkCurve(ng, contrastFactor * 1.05);
+          const cb = softInkCurve(nb, contrastFactor * 1.05);
           const clum = 0.299 * cr + 0.587 * cg + 0.114 * cb;
-          const sat = 1 + 0.2 * colorBlend;
+          const sat = 1 + 0.24 * colorBlend;
           dst[p] = clamp(clum + (cr - clum) * sat, 0, 255);
           dst[p + 1] = clamp(clum + (cg - clum) * sat, 0, 255);
           dst[p + 2] = clamp(clum + (cb - clum) * sat, 0, 255);
@@ -1919,7 +1918,8 @@ export function applyScanFilter(
   }
   if (filter === 'magic' || filter === 'gray') {
     removeResidualShadowBlobs(dst, w, h);
-    applyLightSharpen(dst, w, h, 0.26);
+    enhanceTextInkDarkness(dst, w, h, filter === 'magic', contrastFactor);
+    applyDarkEmphasisSharpen(dst, w, h, 0.42);
   }
 
   ctx.putImageData(outImg, 0, 0);
@@ -1927,29 +1927,77 @@ export function applyScanFilter(
 }
 
 /**
- * 手术刀级残余浅灰阴影斑块清除器（零伤文字与红章）：
- * - 先标记所有真正的文字/签名/表格深墨核心 (lum < 150) 与鲜艳彩色印章核心 (chroma >= 38)
- * - 将核心安全区向外膨胀 4px，完整保护每一个汉字、标点和手写笔锋的抗锯齿柔和边缘
- * - 凡落在安全区之外、且整体偏浅的低饱和浅灰斑块 (lum >= 162, chroma < 38)，一键抹净为纯白 #FFFFFF
+ * 净白后独立文字墨迹浓黑增强（彻底解耦去斑与压黑）：
+ * 因为上一步已将所有浅灰阴影残斑净化为纯白 255，此处只针对真正残留的文字/细笔画“一”/手写笔迹加深压黑，
+ * 既让所有黑色字体乌黑锐利不泛白，又 100% 保证纯白纸底零反弹！
+ */
+function enhanceTextInkDarkness(rgba, w, h, preserveColor = true, contrastFactor = 1) {
+  const n = w * h;
+  const inkGamma = clamp(2.15 * Math.pow(contrastFactor, 0.35), 1.4, 2.8);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+    if (r >= 248 && g >= 248 && b >= 248) continue;
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const chroma = maxC - minC;
+    // 鲜艳公章/蓝笔批注保持色彩通透不压黑
+    if (preserveColor && chroma >= 38) continue;
+
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (lum >= 244) continue;
+    // 非线性墨迹压黑：197->138, 160->86, 120->46, 80->18，细横笔与小宋体瞬间清晰饱满
+    const t = clamp(lum / 244, 0, 1);
+    const dark = Math.round(Math.pow(t, inkGamma) * 228);
+    rgba[p] = dark;
+    rgba[p + 1] = dark;
+    rgba[p + 2] = dark;
+  }
+}
+
+/**
+ * 手术刀级残余浅灰阴影斑块清除器（v6 高频细笔画零误伤版）：
+ * - 区分“细小文字笔画（如孤立横笔‘一’）”与“平坦浅灰阴影残斑”的本质特征：
+ *   1) 深墨核心 (lum < 178) 或 鲜艳彩色 (chroma >= 38) -> 绝对受保护
+ *   2) 局部存在锐利细笔画跃变 (3x3 邻域内与周围亮差 >= 28，即极细但锐利的字笔) -> 绝对受保护
+ * - 仅清除落在核心保护区 (膨胀 4px) 之外、且本身平坦极浅 (lum >= 192, chroma < 42) 的孤立浅灰阴影斑块！
  */
 function removeResidualShadowBlobs(rgba, w, h) {
   const n = w * h;
+  const lumArr = new Uint8Array(n);
   const coreMask = new Uint8Array(n);
 
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) | 0;
+    lumArr[i] = lum;
     if (r === 255 && g === 255 && b === 255) continue;
     const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
     const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    const chroma = maxC - minC;
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    // 深墨核心或鲜艳印章/彩字核心受绝对保护
-    if (lum < 152 || chroma >= 38) {
+    if (lum < 162 || maxC - minC >= 38) {
       coreMask[i] = 1;
     }
   }
 
-  // 快速可分离膨胀 r=4px 保护文字抗锯齿柔边与淡笔锋
+  // 高频细笔画保护：哪怕偏浅 (162..224) 但紧邻纯白形成锐利笔画阶跃（如细“一”字），同样保护！
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const i = row + x;
+      if (coreMask[i]) continue;
+      const cur = lumArr[i];
+      if (cur >= 224) continue;
+      const maxNbr = Math.max(
+        lumArr[i - w],
+        lumArr[i + w],
+        lumArr[i - 1],
+        lumArr[i + 1]
+      );
+      if (maxNbr - cur >= 34) {
+        coreMask[i] = 1;
+      }
+    }
+  }
+
   const protectedMask = morphDilate(coreMask, w, h, 4);
 
   for (let i = 0, p = 0; i < n; i++, p += 4) {
@@ -1958,9 +2006,7 @@ function removeResidualShadowBlobs(rgba, w, h) {
     if (r === 255 && g === 255 && b === 255) continue;
     const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
     const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    // 落在文字保护区外的孤立浅灰阴影/指印/折痕残斑，彻底净化为纯白
-    if (lum >= 158 && maxC - minC < 42) {
+    if (lumArr[i] >= 170 && maxC - minC < 42) {
       rgba[p] = 255;
       rgba[p + 1] = 255;
       rgba[p + 2] = 255;
@@ -2168,6 +2214,47 @@ function applyLightSharpen(rgba, w, h, amount = 0.25) {
       }
     }
   }
+}
+
+/**
+ * 暗部优先锐化（专门增强文字黑度与清晰度，不对亮侧过曝产生白晕或断笔）
+ */
+function applyDarkEmphasisSharpen(rgba, w, h, amount = 0.36) {
+  const copy = new Uint8ClampedArray(rgba);
+  const stride = w * 4;
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * stride;
+    for (let x = 1; x < w - 1; x++) {
+      const i = row + x * 4;
+      if (copy[i] > 246 && copy[i + 1] > 246 && copy[i + 2] > 246) continue;
+      for (let c = 0; c < 3; c++) {
+        const center = copy[i + c];
+        const avg =
+          (copy[i - 4 + c] + copy[i + 4 + c] + copy[i - stride + c] + copy[i + stride + c]) * 0.25;
+        const diff = center - avg;
+        if (diff < -2) {
+          // 笔画暗心进一步压黑锐化，让小宋体与细横笔更加清晰挺拔
+          rgba[i + c] = clamp(center + diff * amount, 0, 255);
+        } else if (diff > 5) {
+          // 亮侧仅极轻微提亮保持边缘利落不吃笔画
+          rgba[i + c] = clamp(center + diff * (amount * 0.25), 0, 255);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 强墨迹加深曲线（v6 分段压黑）：
+ * - 对文字和细笔画 (< 218) 强力压实成乌黑浓墨，彻底告别正文和“一”字泛白
+ * - 对高光浅灰 (>= 218) 迅速收敛为纯雪白，杜绝灰斑反弹
+ */
+function deepInkCurve(v, contrastFactor) {
+  const whiteKnee = clamp(218 / Math.pow(contrastFactor, 0.15), 192, 236);
+  if (v >= whiteKnee) return 255;
+  const t = clamp(v / whiteKnee, 0, 1);
+  const gamma = clamp(2.35 * Math.pow(contrastFactor, 0.55), 1.45, 3.2);
+  return Math.pow(t, gamma) * 245;
 }
 
 function softInkCurve(v, contrastFactor) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'snapscan-v6';
+const CACHE_NAME = 'snapscan-v7';
 const ASSETS = [
   './',
   './index.html',
