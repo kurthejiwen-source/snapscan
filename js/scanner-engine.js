@@ -2067,12 +2067,13 @@ function cleanEdgeDarkArtifacts(rgba, w, h) {
 }
 
 /**
- * 小尺度紧贴曲面纸张光照背景估计：
- * 使用较高分辨率 (320px) + 刚好跨过文字笔画的小半径膨胀 (r=3~5) + 轻平滑 (r=3)
- * 彻底杜绝大半径膨胀把强光亮斑污染进阴影区导致的“黄褐色阴影云雾”！
+ * 灰度形态学闭运算 (Closing = Dilate -> Erode) 纸张光照背景估计（v7 根除阴影轮廓马蹄黑印！）：
+ * - 步骤 1: separableMaxFilter(r) 抹除所有黑字与手写笔画
+ * - 步骤 2: separableMinFilter(r) 将被膨胀推进阴影区的亮边 100% 精确退回真实阴影边界（0px 偏移！）
+ * - 步骤 3: 仅施加 1 遍极轻平滑 (blurR=1~2)，严密贴合硬边手机/手指投影轮廓，绝不产生边界黑晕！
  */
 function estimatePaperBackground(canvas) {
-  const maxS = 320;
+  const maxS = 360;
   const scale = Math.min(1, maxS / Math.max(canvas.width, canvas.height));
   const w = Math.max(32, Math.round(canvas.width * scale));
   const h = Math.max(32, Math.round(canvas.height * scale));
@@ -2094,18 +2095,90 @@ function estimatePaperBackground(canvas) {
     b[i] = data[p + 2];
   }
 
-  // 小半径（占短边 ~1.8%，刚好抹净黑体标题笔画但严密贴合手机阴影与反光边缘！）
-  const dilateR = clamp(Math.round(Math.min(w, h) * 0.018), 3, 5);
-  r = separableMaxFilter(r, w, h, dilateR);
-  g = separableMaxFilter(g, w, h, dilateR);
-  b = separableMaxFilter(b, w, h, dilateR);
+  // 闭运算半径刚好跨过标题黑体笔画（~1.9% 短边），随后等半径腐蚀精确还原阴影边界！
+  const closeR = clamp(Math.round(Math.min(w, h) * 0.019), 3, 6);
+  r = separableMinFilter(separableMaxFilter(r, w, h, closeR), w, h, closeR);
+  g = separableMinFilter(separableMaxFilter(g, w, h, closeR), w, h, closeR);
+  b = separableMinFilter(separableMaxFilter(b, w, h, closeR), w, h, closeR);
 
-  const blurR = clamp(Math.round(dilateR * 0.8), 2, 4);
-  r = boxBlur2Pass(r, w, h, blurR);
-  g = boxBlur2Pass(g, w, h, blurR);
-  b = boxBlur2Pass(b, w, h, blurR);
+  // 仅 1 遍轻度平滑（避免大半径模糊重新把亮纸混进硬阴影边缘）
+  const blurR = 2;
+  r = boxBlur1Pass(r, w, h, blurR);
+  g = boxBlur1Pass(g, w, h, blurR);
+  b = boxBlur1Pass(b, w, h, blurR);
 
   return { w, h, r, g, b };
+}
+
+function separableMinFilter(src, w, h, radius) {
+  const tmp = new Float32Array(w * h);
+  const out = new Float32Array(w * h);
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let m = 255;
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(w - 1, x + radius);
+      for (let k = x0; k <= x1; k++) {
+        const v = src[row + k];
+        if (v < m) m = v;
+      }
+      tmp[row + x] = m;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      let m = 255;
+      const y0 = Math.max(0, y - radius);
+      const y1 = Math.min(h - 1, y + radius);
+      for (let k = y0; k <= y1; k++) {
+        const v = tmp[k * w + x];
+        if (v < m) m = v;
+      }
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
+
+function boxBlur1Pass(src, w, h, radius) {
+  const tmp = new Float32Array(w * h);
+  const out = new Float32Array(w * h);
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let sum = 0;
+    let count = 0;
+    for (let x = 0; x <= Math.min(w - 1, radius); x++) {
+      sum += src[row + x];
+      count++;
+    }
+    for (let x = 0; x < w; x++) {
+      tmp[row + x] = sum / count;
+      const addIdx = x + radius + 1;
+      const subIdx = x - radius;
+      if (addIdx < w) { sum += src[row + addIdx]; count++; }
+      if (subIdx >= 0) { sum -= src[row + subIdx]; count--; }
+    }
+  }
+
+  for (let x = 0; x < w; x++) {
+    let sum = 0;
+    let count = 0;
+    for (let y = 0; y <= Math.min(h - 1, radius); y++) {
+      sum += tmp[y * w + x];
+      count++;
+    }
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = sum / count;
+      const addIdx = y + radius + 1;
+      const subIdx = y - radius;
+      if (addIdx < h) { sum += tmp[addIdx * w + x]; count++; }
+      if (subIdx >= 0) { sum -= tmp[subIdx * w + x]; count--; }
+    }
+  }
+  return out;
 }
 
 function separableMaxFilter(src, w, h, radius) {
